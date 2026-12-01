@@ -74,3 +74,22 @@ Avaliação na amostra estratificada de **600 mensagens** do split `test` (`49` 
 | Híbrido (limiar=0.60) | *executar com chave* | *executar com chave* | *executar com chave* | *executar com chave* | *executar com chave* | *executar com chave* | *executar com chave* |
 
 > Para reproduzir as linhas completas de **Somente LLM** e **Híbrido**, copie `.env.example` para `.env`, preencha `GEMINI_API_KEY` e execute `python evals/avaliar.py`. As respostas ficam em cache (`cache/llm.jsonl`) para evitar chamadas repetidas.
+
+## Limitações conhecidas
+
+- **Domínio e variante linguística:** o MASSIVE 1.1 representa comandos de **assistente virtual** (alarme, clima, música, agenda) e está em **português europeu (`pt-PT`)**, não em português brasileiro de SAC. O objetivo é validar a arquitetura de roteamento e o método de medição, não o vocabulário específico de um call center.
+- **Calibração multiclasse:** como mostrado na curva do `dev`, o `CalibratedClassifierCV(method="sigmoid")` usa *One-vs-Rest* e comprime probabilidades em 54 classes. Em sistemas com muitas classes, **Temperature Scaling** sobre os logits multinomiais tende a preservar melhor o ordenamento.
+- **Confiança em `fora_do_escopo`:** mesmo com média menor (`0.508` vs. `0.650`), parte das mensagens fora do escopo ainda recebe confiança alta pelo classificador lexical e não é escalada ao LLM.
+- **Amostra de teste:** a avaliação final com LLM usa uma amostra estratificada de 600 exemplos (de 2.974) para equilibrar relevância estatística e limites da API gratuita.
+
+## Referências arquiteturais
+
+Este projeto implementa do zero, de forma enxuta e auditável, padrões utilizados em bibliotecas open-source de produção:
+- [`aurelio-labs/semantic-router`](https://github.com/aurelio-labs/semantic-router): roteamento rápido com limiar, calibração Platt (`fit(..., method="platt")`) e tratamento explícito de casos sem match (`None`).
+- [`lm-sys/RouteLLM`](https://github.com/lm-sys/RouteLLM): roteamento orientado a curva custo × qualidade entre modelo leve e modelo forte.
+
+## Próximos passos
+
+- Executar `python evals/avaliar.py` com `GEMINI_API_KEY` e consolidar os números finais da tabela.
+- Avaliar **Temperature Scaling** (em vez de Platt OvR) e comparar com embeddings leves (`fastembed` / `sentence-transformers`) para melhorar a separação de `fora_do_escopo`.
+- Adicionar análise de custo financeiro estimado por 100 mil mensagens com base nos tokens registrados em `cache/llm.jsonl`.
