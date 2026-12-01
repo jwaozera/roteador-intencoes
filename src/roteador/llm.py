@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -175,6 +176,16 @@ class ClienteGemini:
             raise ValueError(f"Intenção fora do enum permitido: '{validado.intencao}'.")
         return validado.intencao
 
+    @staticmethod
+    def _extrair_uso_tokens(resposta: object) -> tuple[int, int, int]:
+        uso = getattr(resposta, "usage_metadata", None)
+        if uso is None:
+            return 0, 0, 0
+        entrada = int(getattr(uso, "prompt_token_count", 0) or 0)
+        saida = int(getattr(uso, "candidates_token_count", 0) or 0)
+        total = int(getattr(uso, "total_token_count", 0) or (entrada + saida))
+        return entrada, saida, total
+
     def classificar(self, texto: str) -> ResultadoLLM:
         """Classifica uma mensagem usando Gemini com saída estruturada e cache opcional."""
         chave = CacheDiscoLLM.calcular_chave(self.modelo, self.prompt_sistema, texto)
@@ -183,9 +194,20 @@ class ClienteGemini:
             if em_cache is not None:
                 return em_cache
 
+        inicio = time.perf_counter()
         resposta = self._chamar_api(texto)
+        latencia_ms = (time.perf_counter() - inicio) * 1000.0
+
         intencao = self._extrair_intencao(getattr(resposta, "text", None))
-        resultado = ResultadoLLM(intencao=intencao)
+        tokens_entrada, tokens_saida, tokens_total = self._extrair_uso_tokens(resposta)
+        resultado = ResultadoLLM(
+            intencao=intencao,
+            latencia_ms=round(latencia_ms, 2),
+            tokens_entrada=tokens_entrada,
+            tokens_saida=tokens_saida,
+            tokens_total=tokens_total,
+            cache_hit=False,
+        )
 
         if self.cache is not None:
             self.cache.salvar(chave, resultado)
