@@ -22,7 +22,7 @@ class Configuracoes(BaseSettings):
         description="Identificador do modelo Gemini usado no fallback.",
     )
     limiar_confianca: float = Field(
-        default=0.70,
+        default=0.60,
         ge=0.0,
         le=1.0,
         description="Confiança mínima do classificador local para evitar chamada ao LLM.",
