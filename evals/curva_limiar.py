@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
@@ -73,6 +74,85 @@ def escolher_limiar(df_curva: pd.DataFrame, acuracia_minima: float = 0.90) -> fl
     return float(candidatos.sort_values("limiar", ascending=True).iloc[0]["limiar"])
 
 
+def plotar_curva(
+    df_platt: pd.DataFrame,
+    df_bruto: pd.DataFrame,
+    limiar_escolhido: float,
+    caminho_png: Path,
+) -> Path:
+    """Plota curva custo (% enviado ao LLM) x acurácia local e captura de fora do escopo."""
+    caminho_png.parent.mkdir(parents=True, exist_ok=True)
+    platt_valido = df_platt.loc[df_platt["n_local"] > 0]
+    bruto_valido = df_bruto.loc[df_bruto["n_local"] > 0]
+
+    ponto = df_platt.loc[df_platt["limiar"] == limiar_escolhido].iloc[0]
+
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(13, 5))
+
+    ax1.plot(
+        platt_valido["pct_enviado_llm"] * 100,
+        platt_valido["acuracia_fatia_local"] * 100,
+        marker="o",
+        label="TF-IDF + LogReg + Platt (OvR)",
+        color="#1f77b4",
+    )
+    ax1.plot(
+        bruto_valido["pct_enviado_llm"] * 100,
+        bruto_valido["acuracia_fatia_local"] * 100,
+        marker="s",
+        linestyle="--",
+        label="TF-IDF + LogReg (sem calibração)",
+        color="#ff7f0e",
+    )
+    ax1.scatter(
+        [ponto["pct_enviado_llm"] * 100],
+        [ponto["acuracia_fatia_local"] * 100],
+        color="#d62728",
+        s=90,
+        zorder=5,
+        label=f"Limiar escolhido ({limiar_escolhido:.2f})",
+    )
+    ax1.set_xlabel("% de mensagens enviadas ao LLM (custo)")
+    ax1.set_ylabel("Acurácia na fatia resolvida localmente (%)")
+    ax1.set_title("Trade-off no dev: custo x acurácia local")
+    ax1.grid(True, alpha=0.3)
+    ax1.legend(fontsize=8)
+
+    ax2.plot(
+        df_platt["pct_enviado_llm"] * 100,
+        df_platt["fora_escopo_escalado"] * 100,
+        marker="o",
+        label="TF-IDF + LogReg + Platt (OvR)",
+        color="#1f77b4",
+    )
+    ax2.plot(
+        df_bruto["pct_enviado_llm"] * 100,
+        df_bruto["fora_escopo_escalado"] * 100,
+        marker="s",
+        linestyle="--",
+        label="TF-IDF + LogReg (sem calibração)",
+        color="#ff7f0e",
+    )
+    ax2.scatter(
+        [ponto["pct_enviado_llm"] * 100],
+        [ponto["fora_escopo_escalado"] * 100],
+        color="#d62728",
+        s=90,
+        zorder=5,
+        label=f"Limiar {limiar_escolhido:.2f} ({ponto['fora_escopo_escalado']:.1%})",
+    )
+    ax2.set_xlabel("% de mensagens enviadas ao LLM (custo)")
+    ax2.set_ylabel("% de fora_do_escopo escalado ao LLM")
+    ax2.set_title("Captura de casos fora_do_escopo no dev")
+    ax2.grid(True, alpha=0.3)
+    ax2.legend(fontsize=8)
+
+    fig.tight_layout()
+    fig.savefig(caminho_png, dpi=150)
+    plt.close(fig)
+    return caminho_png
+
+
 def main() -> None:
     cfg = obter_configuracoes()
     parser = argparse.ArgumentParser(description="Varre limiares de confiança no dev.")
@@ -84,9 +164,14 @@ def main() -> None:
         default=Path("evals/resultados/curva_limiar.csv"),
     )
     parser.add_argument(
+        "--saida-png",
+        type=Path,
+        default=Path("evals/resultados/curva.png"),
+    )
+    parser.add_argument(
         "--acuracia-alvo",
         type=float,
-        default=0.90,
+        default=0.915,
         help="Acurácia mínima desejada na fatia resolvida localmente.",
     )
     args = parser.parse_args()
@@ -115,12 +200,10 @@ def main() -> None:
     df_completo.to_csv(args.saida_csv, index=False)
 
     limiar = escolher_limiar(df_platt, acuracia_minima=args.acuracia_alvo)
+    caminho_png = plotar_curva(df_platt, df_bruto, limiar, args.saida_png)
     print(f"CSV salvo em: {args.saida_csv.resolve()}")
-    print(f"\nCurva no dev (modelo calibrado Platt) — alvo >= {args.acuracia_alvo:.0%}:")
-    print(df_platt.to_string(index=False))
-    print("\nCurva no dev (sem calibração):")
-    print(df_bruto.to_string(index=False))
-    print(f"\nLimiar recomendado (Platt): {limiar:.2f}")
+    print(f"Gráfico salvo em: {caminho_png.resolve()}")
+    print(f"Limiar recomendado (Platt, alvo >= {args.acuracia_alvo:.1%}): {limiar:.2f}")
 
 
 if __name__ == "__main__":
