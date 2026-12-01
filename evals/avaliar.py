@@ -191,11 +191,14 @@ def avaliar_hibrido(
     for texto in textos:
         res = roteador.classificar(texto)
         y_pred.append(res.intencao)
-        latencias.append(res.latencia_ms)
+        latencia_efetiva = res.latencia_ms
+        if res.rota == "llm" and res.cache_hit and res.latencia_llm_ms > 0:
+            latencia_efetiva += res.latencia_llm_ms
+        latencias.append(latencia_efetiva)
         tokens += res.tokens
         if res.rota == "llm":
             chamadas_llm += 1
-            if pausa_segundos > 0 and res.latencia_ms > 50.0:
+            if pausa_segundos > 0 and not res.cache_hit:
                 time.sleep(pausa_segundos)
 
     nome = f"Híbrido ({rotulo_provedor}, limiar={roteador.limiar_confianca:.2f})"

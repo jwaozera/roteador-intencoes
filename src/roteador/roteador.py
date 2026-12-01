@@ -25,6 +25,8 @@ class ResultadoRoteamento:
     latencia_ms: float
     tokens: int = 0
     intencao_local: str | None = None
+    cache_hit: bool = False
+    latencia_llm_ms: float = 0.0
 
 
 class RoteadorIntencoes:
@@ -79,6 +81,8 @@ class RoteadorIntencoes:
                 latencia_ms=round(latencia_ms, 2),
                 tokens=res_llm.tokens_total,
                 intencao_local=pred_local.intencao,
+                cache_hit=res_llm.cache_hit,
+                latencia_llm_ms=res_llm.latencia_ms,
             )
         except (ErroClassificacaoLLM, Exception) as erro:
             logger.warning("Fallback para predição local após falha do LLM: %s", erro)
