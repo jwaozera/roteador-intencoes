@@ -10,7 +10,7 @@ from fastapi import FastAPI, HTTPException
 from roteador.classificador import carregar_classificador
 from roteador.config import Configuracoes, obter_configuracoes
 from roteador.dados import carregar_conjunto_dados, extrair_exemplos_por_intencao
-from roteador.llm import ClienteGemini
+from roteador.llm import criar_cliente_llm
 from roteador.roteador import RoteadorIntencoes
 from roteador.schemas import (
     RequisicaoClassificacao,
@@ -21,22 +21,17 @@ from roteador.schemas import (
 
 def _construir_roteador_padrao(cfg: Configuracoes) -> RoteadorIntencoes:
     modelo = carregar_classificador(cfg.caminho_modelo)
-    cliente_llm = None
+    intencoes = [str(c) for c in modelo.classes_]
+    exemplos = None
+    if cfg.caminho_dados.exists() and (cfg.gemini_api_key or cfg.groq_api_key):
+        dados = carregar_conjunto_dados(cfg.caminho_dados)
+        exemplos = extrair_exemplos_por_intencao(dados.treino)
 
-    if cfg.gemini_api_key:
-        intencoes = [str(c) for c in modelo.classes_]
-        exemplos = None
-        if cfg.caminho_dados.exists():
-            dados = carregar_conjunto_dados(cfg.caminho_dados)
-            exemplos = extrair_exemplos_por_intencao(dados.treino)
-        cliente_llm = ClienteGemini(
-            api_key=cfg.gemini_api_key,
-            intencoes_validas=intencoes,
-            modelo=cfg.modelo_llm,
-            exemplos_por_intencao=exemplos,
-            timeout_segundos=cfg.llm_timeout_segundos,
-            caminho_cache=cfg.caminho_cache_llm,
-        )
+    cliente_llm = criar_cliente_llm(
+        cfg=cfg,
+        intencoes_validas=intencoes,
+        exemplos_por_intencao=exemplos,
+    )
 
     return RoteadorIntencoes(
         modelo_local=modelo,
