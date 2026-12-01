@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Protocol
 
 from google import genai
@@ -37,6 +39,60 @@ class ClassificadorLLM(Protocol):
     def classificar(self, texto: str) -> ResultadoLLM: ...
 
 
+class CacheDiscoLLM:
+    """Cache append-only em JSONL indexado por hash(modelo + prompt + texto)."""
+
+    def __init__(self, caminho: Path | str) -> None:
+        self.caminho = Path(caminho)
+        self._dados: dict[str, dict[str, object]] = {}
+        self._carregar()
+
+    def _carregar(self) -> None:
+        if not self.caminho.exists():
+            return
+        with self.caminho.open("r", encoding="utf-8") as arquivo:
+            for linha in arquivo:
+                linha = linha.strip()
+                if not linha:
+                    continue
+                registro = json.loads(linha)
+                chave = registro.get("chave")
+                if isinstance(chave, str):
+                    self._dados[chave] = registro
+
+    @staticmethod
+    def calcular_chave(modelo: str, prompt_sistema: str, texto: str) -> str:
+        payload = f"{modelo}\n{prompt_sistema}\n{texto}".encode()
+        return hashlib.sha256(payload).hexdigest()
+
+    def obter(self, chave: str) -> ResultadoLLM | None:
+        registro = self._dados.get(chave)
+        if registro is None:
+            return None
+        return ResultadoLLM(
+            intencao=str(registro["intencao"]),
+            latencia_ms=float(registro.get("latencia_ms", 0.0)),
+            tokens_entrada=int(registro.get("tokens_entrada", 0)),
+            tokens_saida=int(registro.get("tokens_saida", 0)),
+            tokens_total=int(registro.get("tokens_total", 0)),
+            cache_hit=True,
+        )
+
+    def salvar(self, chave: str, resultado: ResultadoLLM) -> None:
+        registro: dict[str, object] = {
+            "chave": chave,
+            "intencao": resultado.intencao,
+            "latencia_ms": resultado.latencia_ms,
+            "tokens_entrada": resultado.tokens_entrada,
+            "tokens_saida": resultado.tokens_saida,
+            "tokens_total": resultado.tokens_total,
+        }
+        self._dados[chave] = registro
+        self.caminho.parent.mkdir(parents=True, exist_ok=True)
+        with self.caminho.open("a", encoding="utf-8") as arquivo:
+            arquivo.write(json.dumps(registro, ensure_ascii=False) + "\n")
+
+
 def construir_prompt_sistema(
     intencoes: list[str],
     exemplos_por_intencao: dict[str, str] | None = None,
@@ -68,6 +124,7 @@ class ClienteGemini:
         modelo: str = "gemini-2.5-flash",
         exemplos_por_intencao: dict[str, str] | None = None,
         timeout_segundos: float = 15.0,
+        caminho_cache: Path | str | None = None,
     ) -> None:
         if not api_key:
             raise ValueError("GEMINI_API_KEY não configurada para chamadas ao LLM.")
@@ -81,6 +138,7 @@ class ClienteGemini:
             [i for i in todas_intencoes if i != ROTULO_FORA_DO_ESCOPO],
             exemplos_por_intencao=exemplos_por_intencao,
         )
+        self.cache = CacheDiscoLLM(caminho_cache) if caminho_cache is not None else None
         self._schema = types.Schema(
             type=types.Type.OBJECT,
             properties={
@@ -118,7 +176,17 @@ class ClienteGemini:
         return validado.intencao
 
     def classificar(self, texto: str) -> ResultadoLLM:
-        """Classifica uma mensagem usando Gemini com saída estruturada."""
+        """Classifica uma mensagem usando Gemini com saída estruturada e cache opcional."""
+        chave = CacheDiscoLLM.calcular_chave(self.modelo, self.prompt_sistema, texto)
+        if self.cache is not None:
+            em_cache = self.cache.obter(chave)
+            if em_cache is not None:
+                return em_cache
+
         resposta = self._chamar_api(texto)
         intencao = self._extrair_intencao(getattr(resposta, "text", None))
-        return ResultadoLLM(intencao=intencao)
+        resultado = ResultadoLLM(intencao=intencao)
+
+        if self.cache is not None:
+            self.cache.salvar(chave, resultado)
+        return resultado
