@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import joblib
+import numpy as np
 from sklearn.calibration import CalibratedClassifierCV
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.linear_model import LogisticRegression
@@ -95,3 +97,36 @@ def carregar_classificador(caminho: Path | str) -> Any:
             f"Modelo não encontrado em '{origem}'. Execute 'python scripts/treinar.py' primeiro."
         )
     return joblib.load(origem)
+
+
+@dataclass(frozen=True)
+class PredicaoLocal:
+    """Resultado de uma classificação pelo modelo local."""
+
+    intencao: str
+    confianca: float
+
+
+def prever_lote_com_confianca(
+    modelo: Any,
+    textos: Sequence[str],
+) -> list[PredicaoLocal]:
+    """Classifica um lote de textos retornando (intencao, confianca) para cada item."""
+    lista_textos = list(textos)
+    if not lista_textos:
+        return []
+
+    probabilidades = modelo.predict_proba(lista_textos)
+    classes = modelo.classes_
+    indices = np.argmax(probabilidades, axis=1)
+    scores = probabilidades[np.arange(len(lista_textos)), indices]
+
+    return [
+        PredicaoLocal(intencao=str(classes[idx]), confianca=float(score))
+        for idx, score in zip(indices, scores, strict=True)
+    ]
+
+
+def prever_com_confianca(modelo: Any, texto: str) -> PredicaoLocal:
+    """Classifica um único texto retornando a intenção mais provável e sua confiança."""
+    return prever_lote_com_confianca(modelo, [texto])[0]
