@@ -19,7 +19,7 @@ from roteador.dados import (
     carregar_conjunto_dados,
     extrair_exemplos_por_intencao,
 )
-from roteador.llm import ClassificadorLLM, ClienteGemini, ErroClassificacaoLLM
+from roteador.llm import ClassificadorLLM, ErroClassificacaoLLM, criar_cliente_llm
 from roteador.roteador import RoteadorIntencoes
 
 
@@ -127,6 +127,7 @@ def avaliar_somente_llm(
     cliente_llm: ClassificadorLLM,
     df_amostra: pd.DataFrame,
     pausa_segundos: float = 0.0,
+    nome_estrategia: str = "Somente LLM",
 ) -> MetricasEstrategia:
     """Avalia 100% das mensagens enviadas ao LLM."""
     textos = df_amostra["texto"].tolist()
@@ -135,8 +136,10 @@ def avaliar_somente_llm(
     latencias: list[float] = []
     tokens = 0
     chamadas_llm = 0
+    falhas = 0
+    total = len(textos)
 
-    for texto in textos:
+    for indice, texto in enumerate(textos, start=1):
         inicio = time.perf_counter()
         try:
             res = cliente_llm.classificar(texto)
@@ -149,12 +152,20 @@ def avaliar_somente_llm(
             if pausa_segundos > 0 and not res.cache_hit:
                 time.sleep(pausa_segundos)
         except ErroClassificacaoLLM:
+            falhas += 1
             latencia = (time.perf_counter() - inicio) * 1000.0
             y_pred.append(ROTULO_FORA_DO_ESCOPO)
         latencias.append(latencia)
 
+        if indice % 25 == 0 or indice == total:
+            print(
+                f"[{nome_estrategia}] {indice}/{total} concluídas "
+                f"(falhas={falhas}, tokens={tokens:,})",
+                flush=True,
+            )
+
     return _calcular_metricas(
-        "Somente LLM (Gemini)",
+        nome_estrategia,
         y_true,
         y_pred,
         chamadas_llm,
@@ -167,6 +178,7 @@ def avaliar_hibrido(
     roteador: RoteadorIntencoes,
     df_amostra: pd.DataFrame,
     pausa_segundos: float = 0.0,
+    rotulo_provedor: str = "LLM",
 ) -> MetricasEstrategia:
     """Avalia o roteador híbrido usando o limiar calibrado."""
     textos = df_amostra["texto"].tolist()
@@ -183,10 +195,10 @@ def avaliar_hibrido(
         tokens += res.tokens
         if res.rota == "llm":
             chamadas_llm += 1
-            if pausa_segundos > 0:
+            if pausa_segundos > 0 and res.latencia_ms > 50.0:
                 time.sleep(pausa_segundos)
 
-    nome = f"Híbrido (limiar={roteador.limiar_confianca:.2f})"
+    nome = f"Híbrido ({rotulo_provedor}, limiar={roteador.limiar_confianca:.2f})"
     return _calcular_metricas(nome, y_true, y_pred, chamadas_llm, tokens, latencias)
 
 
@@ -243,13 +255,15 @@ def main() -> None:
     parser.add_argument("--dados", type=Path, default=cfg.caminho_dados)
     parser.add_argument("--modelo", type=Path, default=cfg.caminho_modelo)
     parser.add_argument("--limiar", type=float, default=cfg.limiar_confianca)
-    parser.add_argument("--amostra", type=int, default=600)
+    parser.add_argument("--provedor", choices=["gemini", "groq"], default=cfg.provedor_llm)
+    parser.add_argument("--modelo-llm", type=str, default=None)
+    parser.add_argument("--amostra", type=int, default=400)
     parser.add_argument("--semente", type=int, default=42)
-    parser.add_argument("--pausa-segundos", type=float, default=0.5)
+    parser.add_argument("--pausa-segundos", type=float, default=4.2)
     parser.add_argument(
         "--somente-local",
         action="store_true",
-        help="Executa apenas o baseline local (não exige GEMINI_API_KEY).",
+        help="Executa apenas o baseline local (não exige chave de API).",
     )
     parser.add_argument(
         "--saida",
@@ -268,20 +282,31 @@ def main() -> None:
 
     modelo = carregar_classificador(args.modelo)
     resultados = [avaliar_somente_local(modelo, df_amostra)]
-    pendentes_llm = args.somente_local or not cfg.gemini_api_key
 
-    if not pendentes_llm:
-        exemplos = extrair_exemplos_por_intencao(dados.treino)
-        cliente_llm = ClienteGemini(
-            api_key=cfg.gemini_api_key,
+    exemplos = extrair_exemplos_por_intencao(dados.treino)
+    cliente_llm = None
+    if not args.somente_local:
+        cliente_llm = criar_cliente_llm(
+            cfg=cfg,
             intencoes_validas=[str(c) for c in modelo.classes_],
-            modelo=cfg.modelo_llm,
             exemplos_por_intencao=exemplos,
-            timeout_segundos=cfg.llm_timeout_segundos,
-            caminho_cache=cfg.caminho_cache_llm,
+            provedor=args.provedor,
+            modelo_override=args.modelo_llm,
         )
+
+    pendentes_llm = cliente_llm is None
+    if cliente_llm is not None:
+        nome_modelo = args.modelo_llm or (
+            cfg.modelo_groq if args.provedor == "groq" else cfg.modelo_llm
+        )
+        rotulo_llm = f"{args.provedor}:{nome_modelo}"
         resultados.append(
-            avaliar_somente_llm(cliente_llm, df_amostra, pausa_segundos=args.pausa_segundos)
+            avaliar_somente_llm(
+                cliente_llm,
+                df_amostra,
+                pausa_segundos=args.pausa_segundos,
+                nome_estrategia=f"Somente LLM ({rotulo_llm})",
+            )
         )
         roteador = RoteadorIntencoes(
             modelo_local=modelo,
@@ -289,7 +314,12 @@ def main() -> None:
             cliente_llm=cliente_llm,
         )
         resultados.append(
-            avaliar_hibrido(roteador, df_amostra, pausa_segundos=args.pausa_segundos)
+            avaliar_hibrido(
+                roteador,
+                df_amostra,
+                pausa_segundos=0.0,
+                rotulo_provedor=rotulo_llm,
+            )
         )
 
     markdown = formatar_tabela_markdown(
