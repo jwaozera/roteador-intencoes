@@ -18,13 +18,55 @@ from roteador.dados import (
 
 def _criar_jsonl_sintetico(caminho: Path) -> Path:
     linhas = [
-        {"id": "1", "utt": "acorda-me às 7", "intent": "alarm_set", "scenario": "alarm", "partition": "train"},
-        {"id": "2", "utt": "como fazer bolo", "intent": "cooking_recipe", "scenario": "cooking", "partition": "train"},
-        {"id": "3", "utt": "qual o tempo hoje", "intent": "weather_query", "scenario": "weather", "partition": "train"},
-        {"id": "4", "utt": "toca música", "intent": "play_music", "scenario": "play", "partition": "dev"},
-        {"id": "5", "utt": "faz um café", "intent": "iot_coffee", "scenario": "iot", "partition": "dev"},
-        {"id": "6", "utt": "preço do dólar", "intent": "qa_currency", "scenario": "qa", "partition": "test"},
-        {"id": "7", "utt": "define alarme", "intent": "alarm_set", "scenario": "alarm", "partition": "test"},
+        {
+            "id": "1",
+            "utt": "acorda-me às 7",
+            "intent": "alarm_set",
+            "scenario": "alarm",
+            "partition": "train",
+        },
+        {
+            "id": "2",
+            "utt": "como fazer bolo",
+            "intent": "cooking_recipe",
+            "scenario": "cooking",
+            "partition": "train",
+        },
+        {
+            "id": "3",
+            "utt": "qual o tempo hoje",
+            "intent": "weather_query",
+            "scenario": "weather",
+            "partition": "train",
+        },
+        {
+            "id": "4",
+            "utt": "toca música",
+            "intent": "play_music",
+            "scenario": "play",
+            "partition": "dev",
+        },
+        {
+            "id": "5",
+            "utt": "faz um café",
+            "intent": "iot_coffee",
+            "scenario": "iot",
+            "partition": "dev",
+        },
+        {
+            "id": "6",
+            "utt": "preço do dólar",
+            "intent": "qa_currency",
+            "scenario": "qa",
+            "partition": "test",
+        },
+        {
+            "id": "7",
+            "utt": "define alarme",
+            "intent": "alarm_set",
+            "scenario": "alarm",
+            "partition": "test",
+        },
     ]
     caminho.write_text("\n".join(json.dumps(item) for item in linhas), encoding="utf-8")
     return caminho

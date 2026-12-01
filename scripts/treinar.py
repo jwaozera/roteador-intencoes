@@ -16,7 +16,11 @@ from roteador.config import obter_configuracoes
 from roteador.dados import ROTULO_FORA_DO_ESCOPO, carregar_conjunto_dados
 
 
-def avaliar_no_dev(modelo: object, textos_dev: list[str], rotulos_dev: list[str]) -> dict[str, float]:
+def avaliar_no_dev(
+    modelo: object,
+    textos_dev: list[str],
+    rotulos_dev: list[str],
+) -> dict[str, float]:
     """Calcula métricas resumidas do classificador local no conjunto dev."""
     predicoes = prever_lote_com_confianca(modelo, textos_dev)
     y_pred = np.array([p.intencao for p in predicoes])
