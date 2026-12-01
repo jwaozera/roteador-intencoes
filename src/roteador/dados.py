@@ -9,6 +9,17 @@ from pathlib import Path
 import pandas as pd
 
 PARTICOES_VALIDAS = ("train", "dev", "test")
+ROTULO_FORA_DO_ESCOPO = "fora_do_escopo"
+
+# 6 intenções removidas do treino e remapeadas para fora_do_escopo em dev/test
+INTENCOES_FORA_DO_ESCOPO: tuple[str, ...] = (
+    "cooking_recipe",
+    "iot_coffee",
+    "play_game",
+    "qa_currency",
+    "qa_stock",
+    "transport_ticket",
+)
 
 
 @dataclass(frozen=True)
@@ -59,3 +70,40 @@ def separar_particoes(df: pd.DataFrame) -> ConjuntoDados:
     dev = df.loc[df["particao"] == "dev", colunas].reset_index(drop=True)
     teste = df.loc[df["particao"] == "test", colunas].reset_index(drop=True)
     return ConjuntoDados(treino=treino, dev=dev, teste=teste)
+
+
+def aplicar_fora_do_escopo(
+    dados: ConjuntoDados,
+    intencoes_excluidas: tuple[str, ...] = INTENCOES_FORA_DO_ESCOPO,
+) -> ConjuntoDados:
+    """Remove intenções escolhidas do treino e as rotula como fora_do_escopo em dev/test."""
+    excluidas = set(intencoes_excluidas)
+
+    treino = dados.treino.loc[~dados.treino["intencao"].isin(excluidas)].reset_index(drop=True)
+
+    dev = dados.dev.copy()
+    dev["intencao_original"] = dev["intencao"]
+    dev.loc[dev["intencao"].isin(excluidas), "intencao"] = ROTULO_FORA_DO_ESCOPO
+
+    teste = dados.teste.copy()
+    teste["intencao_original"] = teste["intencao"]
+    teste.loc[teste["intencao"].isin(excluidas), "intencao"] = ROTULO_FORA_DO_ESCOPO
+
+    return ConjuntoDados(treino=treino, dev=dev, teste=teste)
+
+
+def carregar_conjunto_dados(
+    caminho: Path | str,
+    intencoes_excluidas: tuple[str, ...] = INTENCOES_FORA_DO_ESCOPO,
+) -> ConjuntoDados:
+    """Atalho para carregar o JSONL, dividir partições e aplicar fora_do_escopo."""
+    df = carregar_massive(caminho)
+    particoes = separar_particoes(df)
+    return aplicar_fora_do_escopo(particoes, intencoes_excluidas=intencoes_excluidas)
+
+
+def extrair_exemplos_por_intencao(df_treino: pd.DataFrame) -> dict[str, str]:
+    """Seleciona um exemplo representativo (o primeiro ordenado por id) para cada intenção."""
+    ordenado = df_treino.sort_values("id", kind="stable")
+    primeiros = ordenado.drop_duplicates(subset=["intencao"], keep="first")
+    return dict(zip(primeiros["intencao"], primeiros["texto"], strict=True))
