@@ -11,9 +11,13 @@ from typing import Protocol
 
 from google import genai
 from google.genai import types
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from roteador.dados import ROTULO_FORA_DO_ESCOPO
+
+
+class ErroClassificacaoLLM(RuntimeError):
+    """Erro levantado quando o LLM falha por timeout, rede ou resposta inválida."""
 
 
 class RespostaEstruturadaLLM(BaseModel):
@@ -195,10 +199,15 @@ class ClienteGemini:
                 return em_cache
 
         inicio = time.perf_counter()
-        resposta = self._chamar_api(texto)
-        latencia_ms = (time.perf_counter() - inicio) * 1000.0
+        try:
+            resposta = self._chamar_api(texto)
+            latencia_ms = (time.perf_counter() - inicio) * 1000.0
+            intencao = self._extrair_intencao(getattr(resposta, "text", None))
+        except (TimeoutError, json.JSONDecodeError, ValidationError, ValueError) as erro:
+            raise ErroClassificacaoLLM(f"Falha ao interpretar resposta do LLM: {erro}") from erro
+        except Exception as erro:
+            raise ErroClassificacaoLLM(f"Falha na chamada à API do LLM: {erro}") from erro
 
-        intencao = self._extrair_intencao(getattr(resposta, "text", None))
         tokens_entrada, tokens_saida, tokens_total = self._extrair_uso_tokens(resposta)
         resultado = ResultadoLLM(
             intencao=intencao,
