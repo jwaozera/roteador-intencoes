@@ -39,7 +39,7 @@ def _dataset_sintetico() -> tuple[list[str], list[str]]:
 
 def test_treino_e_predicao_com_calibracao_platt(tmp_path: Path) -> None:
     textos, rotulos = _dataset_sintetico()
-    modelo = treinar_classificador(textos, rotulos, calibrar=True, cv_calibracao=2)
+    modelo = treinar_classificador(textos, rotulos, calibrar=True, cv_calibracao=2, min_df=1)
 
     pred = prever_com_confianca(modelo, "acorda-me às seis da manhã")
     assert isinstance(pred, PredicaoLocal)
@@ -55,5 +55,5 @@ def test_treino_e_predicao_com_calibracao_platt(tmp_path: Path) -> None:
 
 def test_prever_lote_vazio() -> None:
     textos, rotulos = _dataset_sintetico()
-    modelo = treinar_classificador(textos, rotulos, calibrar=False)
+    modelo = treinar_classificador(textos, rotulos, calibrar=False, min_df=1)
     assert prever_lote_com_confianca(modelo, []) == []

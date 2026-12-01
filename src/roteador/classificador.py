@@ -15,7 +15,11 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import FeatureUnion, Pipeline
 
 
-def criar_pipeline_base(max_iter: int = 1000, c_reg: float = 4.0) -> Pipeline:
+def criar_pipeline_base(
+    max_iter: int = 1000,
+    c_reg: float = 4.0,
+    min_df: int = 2,
+) -> Pipeline:
     """Cria o pipeline TF-IDF (n-gramas de caracteres + palavras) com Regressão Logística."""
     extrator = FeatureUnion(
         transformer_list=[
@@ -24,7 +28,7 @@ def criar_pipeline_base(max_iter: int = 1000, c_reg: float = 4.0) -> Pipeline:
                 TfidfVectorizer(
                     analyzer="char_wb",
                     ngram_range=(2, 5),
-                    min_df=2,
+                    min_df=min_df,
                     sublinear_tf=True,
                 ),
             ),
@@ -33,7 +37,7 @@ def criar_pipeline_base(max_iter: int = 1000, c_reg: float = 4.0) -> Pipeline:
                 TfidfVectorizer(
                     analyzer="word",
                     ngram_range=(1, 2),
-                    min_df=2,
+                    min_df=min_df,
                     sublinear_tf=True,
                 ),
             ),
@@ -57,9 +61,10 @@ def criar_classificador(
     cv_calibracao: int = 3,
     max_iter: int = 1000,
     c_reg: float = 4.0,
+    min_df: int = 2,
 ) -> Pipeline | CalibratedClassifierCV:
     """Retorna o classificador base ou calibrado com Platt scaling (method='sigmoid')."""
-    base = criar_pipeline_base(max_iter=max_iter, c_reg=c_reg)
+    base = criar_pipeline_base(max_iter=max_iter, c_reg=c_reg, min_df=min_df)
     if not calibrar:
         return base
     return CalibratedClassifierCV(
@@ -74,9 +79,14 @@ def treinar_classificador(
     rotulos: Sequence[str],
     calibrar: bool = True,
     cv_calibracao: int = 3,
+    min_df: int = 2,
 ) -> Any:
     """Treina e retorna o classificador local sobre textos e rótulos fornecidos."""
-    estimador = criar_classificador(calibrar=calibrar, cv_calibracao=cv_calibracao)
+    estimador = criar_classificador(
+        calibrar=calibrar,
+        cv_calibracao=cv_calibracao,
+        min_df=min_df,
+    )
     estimador.fit(list(textos), list(rotulos))
     return estimador
 
