@@ -1,23 +1,63 @@
-"""Cliente Gemini com saída estruturada para fallback de classificação de intenções."""
+"""Clientes LLM (Gemini e Groq) com saída estruturada, cache em disco e tratamento de erros."""
 
 from __future__ import annotations
 
 import hashlib
 import json
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
+import httpx
 from google import genai
 from google.genai import types
 from pydantic import BaseModel, Field, ValidationError
 
+from roteador.config import Configuracoes
 from roteador.dados import ROTULO_FORA_DO_ESCOPO
+
+URL_GROQ_CHAT = "https://api.groq.com/openai/v1/chat/completions"
 
 
 class ErroClassificacaoLLM(RuntimeError):
     """Erro levantado quando o LLM falha por timeout, rede ou resposta inválida."""
+
+
+@dataclass(frozen=True)
+class InfoRateLimit:
+    """Metadados de rate limit retornados nos headers HTTP (ex.: Groq x-ratelimit-*)."""
+
+    limit_requests: int | None = None
+    remaining_requests: int | None = None
+    reset_requests: str | None = None
+    limit_tokens: int | None = None
+    remaining_tokens: int | None = None
+    reset_tokens: str | None = None
+
+
+def extrair_rate_limit_headers(headers: Mapping[str, str]) -> InfoRateLimit:
+    """Extrai headers x-ratelimit-* padronizados da resposta HTTP."""
+    lower = {k.lower(): v for k, v in headers.items()}
+
+    def _to_int(chave: str) -> int | None:
+        valor = lower.get(chave)
+        if valor is None:
+            return None
+        try:
+            return int(valor)
+        except ValueError:
+            return None
+
+    return InfoRateLimit(
+        limit_requests=_to_int("x-ratelimit-limit-requests"),
+        remaining_requests=_to_int("x-ratelimit-remaining-requests"),
+        reset_requests=lower.get("x-ratelimit-reset-requests"),
+        limit_tokens=_to_int("x-ratelimit-limit-tokens"),
+        remaining_tokens=_to_int("x-ratelimit-remaining-tokens"),
+        reset_tokens=lower.get("x-ratelimit-reset-tokens"),
+    )
 
 
 class RespostaEstruturadaLLM(BaseModel):
@@ -221,3 +261,173 @@ class ClienteGemini:
         if self.cache is not None:
             self.cache.salvar(chave, resultado)
         return resultado
+
+
+class ClienteGroq:
+    """Cliente de classificação via Groq API (OpenAI-compatible) com json_schema e x-ratelimit."""
+
+    def __init__(
+        self,
+        api_key: str,
+        intencoes_validas: list[str],
+        modelo: str = "qwen/qwen3.8-27b",
+        exemplos_por_intencao: dict[str, str] | None = None,
+        timeout_segundos: float = 15.0,
+        caminho_cache: Path | str | None = None,
+        max_retries_429: int = 2,
+        http_client: httpx.Client | None = None,
+    ) -> None:
+        if not api_key:
+            raise ValueError("GROQ_API_KEY não configurada para chamadas ao LLM.")
+
+        self.api_key = api_key
+        self.modelo = modelo
+        self.timeout_segundos = timeout_segundos
+        self.max_retries_429 = max_retries_429
+        todas_intencoes = sorted(set(intencoes_validas) | {ROTULO_FORA_DO_ESCOPO})
+        self.intencoes_validas = todas_intencoes
+        self._conjunto_valido = set(todas_intencoes)
+        self.prompt_sistema = construir_prompt_sistema(
+            [i for i in todas_intencoes if i != ROTULO_FORA_DO_ESCOPO],
+            exemplos_por_intencao=exemplos_por_intencao,
+        )
+        self.cache = CacheDiscoLLM(caminho_cache) if caminho_cache is not None else None
+        self.ultimo_rate_limit: InfoRateLimit | None = None
+        self._http = http_client or httpx.Client(timeout=timeout_segundos)
+        self._response_format: dict[str, object] = {
+            "type": "json_schema",
+            "json_schema": {
+                "name": "classificacao_intencao",
+                "strict": True,
+                "schema": {
+                    "type": "object",
+                    "properties": {
+                        "intencao": {
+                            "type": "string",
+                            "enum": todas_intencoes,
+                        }
+                    },
+                    "required": ["intencao"],
+                    "additionalProperties": False,
+                },
+            },
+        }
+
+    def _extrair_intencao(self, texto_resposta: str | None) -> str:
+        if not texto_resposta:
+            raise ValueError("Resposta vazia devolvida pelo Groq.")
+        dados = json.loads(texto_resposta)
+        validado = RespostaEstruturadaLLM.model_validate(dados)
+        if validado.intencao not in self._conjunto_valido:
+            raise ValueError(f"Intenção fora do enum permitido: '{validado.intencao}'.")
+        return validado.intencao
+
+    def _enviar_requisicao(self, texto: str) -> httpx.Response:
+        payload = {
+            "model": self.modelo,
+            "messages": [
+                {"role": "system", "content": self.prompt_sistema},
+                {"role": "user", "content": f"Mensagem do usuário: {texto}"},
+            ],
+            "temperature": 0.0,
+            "response_format": self._response_format,
+        }
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+        }
+        for tentativa in range(self.max_retries_429 + 1):
+            resposta = self._http.post(URL_GROQ_CHAT, headers=headers, json=payload)
+            self.ultimo_rate_limit = extrair_rate_limit_headers(resposta.headers)
+            if resposta.status_code != 429 or tentativa >= self.max_retries_429:
+                return resposta
+            espera_str = resposta.headers.get("retry-after", "2")
+            try:
+                espera = min(float(espera_str), 30.0)
+            except ValueError:
+                espera = 2.0
+            time.sleep(max(espera, 0.5))
+        return resposta
+
+    def classificar(self, texto: str) -> ResultadoLLM:
+        """Classifica uma mensagem usando Groq com saída estruturada e cache opcional."""
+        chave = CacheDiscoLLM.calcular_chave(f"groq:{self.modelo}", self.prompt_sistema, texto)
+        if self.cache is not None:
+            em_cache = self.cache.obter(chave)
+            if em_cache is not None:
+                return em_cache
+
+        inicio = time.perf_counter()
+        try:
+            resposta = self._enviar_requisicao(texto)
+            latencia_ms = (time.perf_counter() - inicio) * 1000.0
+            if resposta.status_code >= 400:
+                raise ErroClassificacaoLLM(
+                    f"Groq retornou HTTP {resposta.status_code}: {resposta.text[:200]}"
+                )
+            corpo = resposta.json()
+            conteudo = corpo["choices"][0]["message"]["content"]
+            intencao = self._extrair_intencao(conteudo)
+        except ErroClassificacaoLLM:
+            raise
+        except (
+            httpx.HTTPError,
+            TimeoutError,
+            KeyError,
+            IndexError,
+            json.JSONDecodeError,
+            ValidationError,
+            ValueError,
+        ) as erro:
+            raise ErroClassificacaoLLM(f"Falha na classificação via Groq: {erro}") from erro
+
+        uso = corpo.get("usage") or {}
+        tokens_entrada = int(uso.get("prompt_tokens", 0) or 0)
+        tokens_saida = int(uso.get("completion_tokens", 0) or 0)
+        tokens_total = int(uso.get("total_tokens", tokens_entrada + tokens_saida) or 0)
+
+        resultado = ResultadoLLM(
+            intencao=intencao,
+            latencia_ms=round(latencia_ms, 2),
+            tokens_entrada=tokens_entrada,
+            tokens_saida=tokens_saida,
+            tokens_total=tokens_total,
+            cache_hit=False,
+        )
+        if self.cache is not None:
+            self.cache.salvar(chave, resultado)
+        return resultado
+
+
+def criar_cliente_llm(
+    cfg: Configuracoes,
+    intencoes_validas: list[str],
+    exemplos_por_intencao: dict[str, str] | None = None,
+    provedor: str | None = None,
+    modelo_override: str | None = None,
+) -> ClassificadorLLM | None:
+    """Instancia o cliente LLM configurado (Gemini ou Groq), ou None se sem chave."""
+    alvo = (provedor or cfg.provedor_llm).lower()
+    if alvo == "groq":
+        if not cfg.groq_api_key:
+            return None
+        return ClienteGroq(
+            api_key=cfg.groq_api_key,
+            intencoes_validas=intencoes_validas,
+            modelo=modelo_override or cfg.modelo_groq,
+            exemplos_por_intencao=exemplos_por_intencao,
+            timeout_segundos=cfg.llm_timeout_segundos,
+            caminho_cache=cfg.caminho_cache_llm,
+        )
+    if alvo == "gemini":
+        if not cfg.gemini_api_key:
+            return None
+        return ClienteGemini(
+            api_key=cfg.gemini_api_key,
+            intencoes_validas=intencoes_validas,
+            modelo=modelo_override or cfg.modelo_llm,
+            exemplos_por_intencao=exemplos_por_intencao,
+            timeout_segundos=cfg.llm_timeout_segundos,
+            caminho_cache=cfg.caminho_cache_llm,
+        )
+    raise ValueError(f"Provedor LLM desconhecido: '{alvo}'. Use 'gemini' ou 'groq'.")
