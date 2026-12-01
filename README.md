@@ -1,6 +1,6 @@
 # Roteador Híbrido de Intenções
 
-Classificador leve local (`scikit-learn`) na frente de um LLM (Gemini com saída estruturada): mensagens com confiança acima de um limiar calibrado são respondidas em milissegundos a custo zero; apenas casos incertos ou potencialmente fora do escopo são escalados ao LLM.
+Classificador leve local (`scikit-learn`) na frente de um LLM (Gemini ou Groq com saída estruturada): mensagens com confiança acima de um limiar calibrado são respondidas em milissegundos a custo zero; apenas casos incertos ou potencialmente fora do escopo são escalados ao LLM.
 
 ## Problema
 
@@ -17,7 +17,7 @@ flowchart LR
     A["Mensagem do usuário"] --> B["POST /classify (FastAPI)"]
     B --> C["Classificador local<br/>TF-IDF + LogReg + Platt"]
     C -->|"confiança >= limiar"| D["Resposta local<br/>(rota: local, 0 tokens)"]
-    C -->|"confiança < limiar"| E["Gemini API<br/>(enum JSON + cache em disco)"]
+    C -->|"confiança < limiar"| E["LLM (Gemini / Groq)<br/>(enum JSON + cache em disco)"]
     E -->|"sucesso"| F["Resposta LLM<br/>(rota: llm)"]
     E -->|"timeout / erro"| G["Fallback seguro<br/>(rota: local_fallback)"]
 ```
@@ -65,22 +65,39 @@ Avaliando no `dev` (2.033 mensagens):
 
 ## Resultados no conjunto de teste
 
-Avaliação na amostra estratificada de **600 mensagens** do split `test` (`49` casos `fora_do_escopo`, 8.2% da amostra, semente `42`), gerada por `python evals/avaliar.py`:
+Avaliação na amostra estratificada de **300 mensagens** do split `test` (`24` casos `fora_do_escopo`, 8.0% da amostra, semente `42`), gerada por:
+
+```bash
+python evals/avaliar.py --provedor gemini --modelo-llm gemini-3.5-flash-lite --amostra 300 --pausa-segundos 3.5
+```
 
 | Estratégia | Acurácia | F1-macro | Recall `fora_do_escopo` | % chamadas LLM | Tokens totais | Latência p50 (ms) | Latência p95 (ms) |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Somente local (Platt) | 77.17% | 76.21% | 0.00% | 0.0% | 0 | 15.26 | 20.90 |
-| Somente LLM (Gemini) | *executar com chave* | *executar com chave* | *executar com chave* | 100.0% | *executar com chave* | *executar com chave* | *executar com chave* |
-| Híbrido (limiar=0.60) | *executar com chave* | *executar com chave* | *executar com chave* | *executar com chave* | *executar com chave* | *executar com chave* | *executar com chave* |
+| Somente local (Platt) | 78.67% | 77.66% | 0.00% | 0.0% | 0 | 13.61 | 15.16 |
+| Somente LLM (`gemini-3.5-flash-lite`) | 79.00% | 81.28% | 45.83% | 96.3%* | 345,458 | 744.11 | 3169.97 |
+| **Híbrido (`gemini-3.5-flash-lite`, limiar=0.60)** | **82.00%** | **83.73%** | **20.83%** | **33.3%** | **119,514** | **16.49** | **915.24** |
 
-> Para reproduzir as linhas completas de **Somente LLM** e **Híbrido**, copie `.env.example` para `.env`, preencha `GEMINI_API_KEY` e execute `python evals/avaliar.py`. As respostas ficam em cache (`cache/llm.jsonl`) para evitar chamadas repetidas.
+*\*No modo Somente LLM ocorreram 11 falhas/timeouts da API em 300 chamadas (3.7%), reforçando a importância do `local_fallback` em produção.*
+
+**Principais conclusões dos números:**
+- **Qualidade superior aos dois extremos:** o roteador híbrido atingiu **82.00% de acurácia** e **83.73% de F1-macro** (+3.33 p.p. sobre o local e +3.00 p.p. sobre o LLM puro). Isso acontece porque o classificador treinado no domínio acerta muito bem os casos confiantes, enquanto o LLM resolve a zona de incerteza.
+- **Economia real de custo e latência:** reduziu as chamadas ao LLM para **33.3%** (**-66.7%** de requisições e **-65.4%** de tokens), mantendo a latência mediana (**p50**) em **16.49 ms** (45× menor que o LLM puro) e reduzindo o **p95** de `3170 ms` para `915 ms`.
+- **Trade-off honesto em `fora_do_escopo`:** o recall de `fora_do_escopo` subiu de `0.00%` (local) para `20.83%` (híbrido), mas ficou abaixo dos `45.83%` do LLM puro porque parte das mensagens fora do escopo ultrapassou o limiar `0.60` no classificador lexical e não foi escalada.
+
+### Provedores e inspeção de rate limits
+
+O projeto suporta **Google Gemini** (`google-genai`) e **Groq** (`httpx`, compatível com `json_schema` strict + leitura automática dos headers `x-ratelimit-*`). Para listar os modelos disponíveis nas suas chaves e sondar limites em tempo real no Groq:
+
+```bash
+python scripts/listar_modelos.py --sondar-groq
+```
 
 ## Limitações conhecidas
 
 - **Domínio e variante linguística:** o MASSIVE 1.1 representa comandos de **assistente virtual** (alarme, clima, música, agenda) e está em **português europeu (`pt-PT`)**, não em português brasileiro de SAC. O objetivo é validar a arquitetura de roteamento e o método de medição, não o vocabulário específico de um call center.
 - **Calibração multiclasse:** como mostrado na curva do `dev`, o `CalibratedClassifierCV(method="sigmoid")` usa *One-vs-Rest* e comprime probabilidades em 54 classes. Em sistemas com muitas classes, **Temperature Scaling** sobre os logits multinomiais tende a preservar melhor o ordenamento.
 - **Confiança em `fora_do_escopo`:** mesmo com média menor (`0.508` vs. `0.650`), parte das mensagens fora do escopo ainda recebe confiança alta pelo classificador lexical e não é escalada ao LLM.
-- **Amostra de teste:** a avaliação final com LLM usa uma amostra estratificada de 600 exemplos (de 2.974) para equilibrar relevância estatística e limites da API gratuita.
+- **Amostra de teste:** a avaliação final com LLM usa uma amostra estratificada de 300 exemplos (de 2.974) para equilibrar relevância estatística e o limite de 500 RPD da conta gratuita.
 
 ## Referências arquiteturais
 
@@ -90,6 +107,6 @@ Este projeto implementa do zero, de forma enxuta e auditável, padrões utilizad
 
 ## Próximos passos
 
-- Executar `python evals/avaliar.py` com `GEMINI_API_KEY` e consolidar os números finais da tabela.
-- Avaliar **Temperature Scaling** (em vez de Platt OvR) e comparar com embeddings leves (`fastembed` / `sentence-transformers`) para melhorar a separação de `fora_do_escopo`.
-- Adicionar análise de custo financeiro estimado por 100 mil mensagens com base nos tokens registrados em `cache/llm.jsonl`.
+- Comparar o mesmo conjunto de 300 amostras no Groq (`--provedor groq --modelo-llm qwen/qwen3.8-27b`) usando os headers `x-ratelimit-*`.
+- Avaliar **Temperature Scaling** (em vez de Platt OvR) e embeddings leves (`fastembed` / `sentence-transformers`) para aumentar o recall de `fora_do_escopo`.
+- Adicionar estimativa de custo financeiro por 100 mil mensagens a partir dos tokens registrados em `cache/llm.jsonl`.
