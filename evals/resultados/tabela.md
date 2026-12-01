@@ -1,13 +1,11 @@
 # Resultados no conjunto de teste
 
-- **Amostra estratificada:** 600 mensagens (semente fixa `42`)
-- **Casos `fora_do_escopo` na amostra:** 49 (8.2%)
+- **Amostra estratificada:** 300 mensagens (semente fixa `42`)
+- **Casos `fora_do_escopo` na amostra:** 24 (8.0%)
 - **Limiar escolhido no dev:** `0.60`
 
 | Estratégia | Acurácia | F1-macro | Recall `fora_do_escopo` | % chamadas LLM | Tokens totais | Latência p50 (ms) | Latência p95 (ms) |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Somente local (Platt) | 77.17% | 76.21% | 0.00% | 0.0% | 0 | 15.26 | 20.90 |
-| Somente LLM (Gemini) | *pendente* | *pendente* | *pendente* | 100.0% | *pendente* | *pendente* | *pendente* |
-| Híbrido (limiar=0.60) | *pendente* | *pendente* | *pendente* | *pendente* | *pendente* | *pendente* | *pendente* |
-
-> Defina `GEMINI_API_KEY` no `.env` e execute `python evals/avaliar.py` para preencher as linhas de LLM e Híbrido com cache em disco.
+| Somente local (Platt) | 78.67% | 77.66% | 0.00% | 0.0% | 0 | 13.61 | 15.16 |
+| Somente LLM (gemini:gemini-3.5-flash-lite) | 79.00% | 81.28% | 45.83% | 96.3% | 345,458 | 744.11 | 3169.97 |
+| Híbrido (gemini:gemini-3.5-flash-lite, limiar=0.60) | 82.00% | 83.73% | 20.83% | 33.3% | 119,514 | 16.49 | 915.24 |
